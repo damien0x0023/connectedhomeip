@@ -776,6 +776,7 @@ CHIP_ERROR BLEManagerImpl::UnregisterGattService()
 CHIP_ERROR BLEManagerImpl::StartAdvertising()
 {
 #if CHIP_DEVICE_CONFIG_ENABLE_THREAD && !CHIP_DEVICE_CONFIG_SUPPORTS_CONCURRENT_CONNECTION
+#ifndef CONFIG_CHIP_DISABLE_THREAD_PRESCAN
     if (chip::DeviceLayer::ConnectivityMgr().IsThreadProvisioned())
     {
         ChipLogProgress(DeviceLayer, "Device provisioned, can't StartAdvertising");
@@ -810,6 +811,9 @@ CHIP_ERROR BLEManagerImpl::StartAdvertising()
         ChipLogProgress(DeviceLayer, "Thread prescan is ongoing, advertising resumes from InternalScanCallback::OnFinished.");
         return CHIP_NO_ERROR;
     }
+#else
+    ChipLogProgress(DeviceLayer, "Thread prescan disabled; starting BLE directly");
+#endif
 #endif
 
     // Re-initializing the BLE layer after shutdown

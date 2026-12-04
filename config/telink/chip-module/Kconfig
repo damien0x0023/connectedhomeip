@@ -421,6 +421,15 @@ config SECURE_PROGRAMMING_TEST_LOG
 	  Test-only: print the decrypted DAC private key on the console.
 	  Never enable this in production firmware.
 
+config CHIP_DISABLE_THREAD_PRESCAN
+	bool "Disable Thread pre-scan before BLE advertising (debug)"
+	default n
+	help
+	  Debug option: skip the Thread scan that normally runs before BLE
+	  advertising on non-concurrent Thread/BLE configurations. Useful when
+	  an external 802.15.4 network (e.g. Zigbee) triggers a crash in the
+	  OpenThread scan path.
+
 config EXPOSE_CHIP_ID_VIA_BLE
 	bool "Enable CHIP-ID via ble"
 	depends on BT
