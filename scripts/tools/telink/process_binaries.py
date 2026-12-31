@@ -18,6 +18,7 @@
 
 import lzma
 import os
+import re
 import subprocess
 import sys
 
@@ -30,6 +31,36 @@ try:
 except ImportError:
     sys.path.append(os.path.abspath(os.path.join(ZEPHYR_BASE, 'scripts/west_commands/runners')))
     from core import BuildConfiguration
+
+
+def secondary_slot_size(default):
+    """Size of the MCUboot secondary slot, read from the generated devicetree.
+
+    The OTA image is written into slot1 and its trailer must land at the end
+    of that slot, so imgtool has to pad to the secondary slot size. Slot0 and
+    slot1 differ on the 2 MB layout (0x120000 vs 0xAB000), so
+    CONFIG_FLASH_LOAD_SIZE (= slot0) cannot be used for the OTA image.
+    """
+    # This script runs from <build>/modules/chip-module for chip builds and
+    # from the build root otherwise, so try both locations.
+    text = None
+    for rel in (('zephyr', 'zephyr.dts'), (os.pardir, 'zephyr', 'zephyr.dts')):
+        try:
+            with open(os.path.join(*rel), encoding='utf-8', errors='ignore') as dts:
+                text = dts.read()
+            break
+        except OSError:
+            continue
+    if text is None:
+        return default
+
+    match = re.search(
+        r'slot1_partition:\s*partition@[0-9a-fA-F]+\s*\{[^}]*?'
+        r'reg\s*=\s*<\s*0x[0-9a-fA-F]+\s+(0x[0-9a-fA-F]+)\s*>',
+        text, re.S)
+    if not match:
+        return default
+    return int(match.group(1), 16)
 
 
 def merge_binaries(input_file1, input_file2, output_file, offset):
@@ -58,6 +89,32 @@ def merge_binaries(input_file1, input_file2, output_file, offset):
 
 # Obtain build configuration
 build_conf = BuildConfiguration(os.path.join(os.getcwd(), os.pardir))
+
+# Encrypted OTA images: imgtool wraps the per-image AES-CTR key with the
+# public key named by CONFIG_MCUBOOT_ENCRYPTION_KEY_FILE.
+MCUBOOT_ENCRYPTION_KEY = build_conf.get('CONFIG_MCUBOOT_ENCRYPTION_KEY_FILE', '')
+ENCRYPT_SIGN_ARGS = []
+if MCUBOOT_ENCRYPTION_KEY:
+    ENCRYPT_SIGN_ARGS = ['--encrypt', os.path.join(ZEPHYR_BASE, '../', MCUBOOT_ENCRYPTION_KEY)]
+
+# Dual-mode builds sign the merged Matter + Zigbee image through the
+# 'west_sign' CMake target, which already applies encryption to
+# zephyr.signed.bin. Matter-only builds use the image produced by the
+# application build itself.
+DUAL_MODE_ENABLED = int(build_conf.get('CONFIG_DUAL_MODE', 0) or 0) > 0
+
+# OTA images are written into slot1, so they must be padded to the secondary
+# slot size and not to slot0's CONFIG_FLASH_LOAD_SIZE. With
+# BOOT_SWAP_USING_OFFSET the first sector of the slot is reserved for the
+# swap algorithm, so the image area starts CONFIG_CHIP_OTA_SLOT1_OFFSET bytes
+# into the slot.
+OTA_SLOT1_OFFSET = int(str(build_conf.get('CONFIG_CHIP_OTA_SLOT1_OFFSET', 0) or 0), 0)
+OTA_SLOT_SIZE = secondary_slot_size(int(str(build_conf['CONFIG_FLASH_LOAD_SIZE']), 0)) - OTA_SLOT1_OFFSET
+
+# Must be at least the bootloader's BOOT_MAX_IMG_SECTORS: the trailer and
+# swap-status area layout is sized by this value, and a mismatch makes the
+# bootloader write swap state past the reserved area.
+OTA_MAX_SECTORS = 4096
 
 
 def compress_lzma_firmware(input_file, output_file):
@@ -120,8 +177,10 @@ if build_conf.getboolean('CONFIG_SOC_RISCV_TELINK_W91'):
             '--version', '0.0.0+0',
             '--align', '1',
             '--header-size', str(build_conf['CONFIG_ROM_START_OFFSET']),
-            '--slot-size', str(build_conf['CONFIG_FLASH_LOAD_SIZE']),
+            '--slot-size', str(OTA_SLOT_SIZE),
+            '--max-sectors', str(OTA_MAX_SECTORS),
             '--key', os.path.join(ZEPHYR_BASE, '../', build_conf['CONFIG_MCUBOOT_SIGNATURE_KEY_FILE']),
+            *ENCRYPT_SIGN_ARGS,
             'merged.bin',
             build_conf['CONFIG_SIGNED_OTA_IMAGE_FILE_NAME']
         ]
@@ -133,11 +192,16 @@ if build_conf.getboolean('CONFIG_SOC_RISCV_TELINK_W91'):
 
 # Merge MCUBoot binary if configured
 if build_conf.getboolean('CONFIG_BOOTLOADER_MCUBOOT'):
-    zephyr_image_name = 'zephyr.signed.bin'
-    merge_binaries('mcuboot.bin', zephyr_image_name, 'merged.bin', build_conf['CONFIG_FLASH_LOAD_OFFSET'])
+    # merged.bin is the factory image. The primary slot it carries is executed
+    # directly, so it must contain the plain signed image; an encrypted image
+    # in flash is only ever valid in the secondary slot, where MCUboot
+    # decrypts it while swapping. Encryption therefore applies to the OTA
+    # payload only, produced below.
+    merge_binaries('mcuboot.bin', 'zephyr.signed.bin', 'merged.bin',
+                   build_conf['CONFIG_FLASH_LOAD_OFFSET'])
 
     if build_conf.getboolean('CONFIG_COMPRESS_LZMA'):
-        compress_lzma_firmware(zephyr_image_name, 'zephyr.signed.lzma.bin')
+        compress_lzma_firmware('zephyr.signed.bin', 'zephyr.signed.lzma.bin')
 
         sign_command = [
             'python3',
@@ -146,9 +210,13 @@ if build_conf.getboolean('CONFIG_BOOTLOADER_MCUBOOT'):
             '--version', '0.0.0+0',
             '--align', '1',
             '--header-size', str(build_conf['CONFIG_ROM_START_OFFSET']),
-            '--slot-size', str(build_conf['CONFIG_FLASH_LOAD_SIZE']),
+            '--slot-size', str(OTA_SLOT_SIZE),
+            '--max-sectors', str(OTA_MAX_SECTORS),
             '--key', os.path.join(ZEPHYR_BASE, '../', build_conf['CONFIG_MCUBOOT_SIGNATURE_KEY_FILE']),
             '--pad-header',
+            '--pad',
+            '--confirm',
+            *ENCRYPT_SIGN_ARGS,
             'zephyr.signed.lzma.bin',
             build_conf['CONFIG_SIGNED_OTA_IMAGE_FILE_NAME']
         ]
@@ -158,6 +226,37 @@ if build_conf.getboolean('CONFIG_BOOTLOADER_MCUBOOT'):
             zephyr_image_name = build_conf['CONFIG_SIGNED_OTA_IMAGE_FILE_NAME']
         except subprocess.CalledProcessError as e:
             raise RuntimeError(f"Error signing the image: {e}")
+
+    elif MCUBOOT_ENCRYPTION_KEY and DUAL_MODE_ENABLED:
+        # Dual-mode builds sign the plain merged image through the west_sign
+        # CMake target, which is what merged.bin consumed above. Sign it once
+        # more with encryption to produce the OTA payload.
+        ota_input = 'unsign_merged.bin' if os.path.exists('unsign_merged.bin') else 'zephyr.bin'
+        sign_command = [
+            'python3',
+            os.path.join(ZEPHYR_BASE, '../bootloader/mcuboot/scripts/imgtool.py'),
+            'sign',
+            '--version', '0.0.0+0',
+            '--align', '1',
+            '--header-size', str(build_conf['CONFIG_ROM_START_OFFSET']),
+            '--slot-size', str(OTA_SLOT_SIZE),
+            '--max-sectors', str(OTA_MAX_SECTORS),
+            '--key', os.path.join(ZEPHYR_BASE, '../', build_conf['CONFIG_MCUBOOT_SIGNATURE_KEY_FILE']),
+            '--pad',
+            '--confirm',
+            *ENCRYPT_SIGN_ARGS,
+            ota_input,
+            build_conf['CONFIG_SIGNED_OTA_IMAGE_FILE_NAME']
+        ]
+        try:
+            subprocess.run(sign_command, check=True)
+            zephyr_image_name = build_conf['CONFIG_SIGNED_OTA_IMAGE_FILE_NAME']
+        except subprocess.CalledProcessError as e:
+            raise RuntimeError(f"Error signing the image: {e}")
+    elif MCUBOOT_ENCRYPTION_KEY:
+        zephyr_image_name = 'zephyr.signed.encrypted.bin'
+    else:
+        zephyr_image_name = 'zephyr.signed.bin'
 
     if build_conf.getboolean('CONFIG_CHIP_DFU_OVER_BT_SMP_BUILD'):
         dfu_output_name = 'merged_dfu.bin'

@@ -384,9 +384,16 @@ if (CONFIG_BOOTLOADER_MCUBOOT AND (CONFIG_SOC_RISCV_TELINK_B9X OR CONFIG_SOC_FAM
             COMMAND
             cp ${PROJECT_BINARY_DIR}/dm_merged.bin ${PROJECT_BINARY_DIR}/unsign_merged.bin  # store unsign merged firmware
         )
+        # The image written to the secondary slot must be padded so that the
+        # MCUboot trailer lands at the end of the slot; without it the
+        # bootloader reports "Unable to find bootable image".
+        # This image is also the one merged into merged.bin, i.e. the factory
+        # image that is executed directly from the primary slot, so it must
+        # stay unencrypted. The encrypted variant for the OTA payload is
+        # produced separately by process_binaries.py.
         add_custom_target(west_sign ALL
             COMMAND
-            west sign -t imgtool -p ${ZEPHYR_BASE}/../bootloader/mcuboot/scripts/imgtool.py   -d ${PROJECT_BINARY_DIR}/.. --   --key ${ZEPHYR_BASE}/../${CONFIG_MCUBOOT_SIGNATURE_KEY_FILE} --slot-size ${slot0_size}
+            west sign -t imgtool -p ${ZEPHYR_BASE}/../bootloader/mcuboot/scripts/imgtool.py   -d ${PROJECT_BINARY_DIR}/.. --   --key ${ZEPHYR_BASE}/../${CONFIG_MCUBOOT_SIGNATURE_KEY_FILE} --slot-size ${slot0_size} --pad --confirm
         )
         add_dependencies(merge_zigbee ${ZEPHYR_FINAL_EXECUTABLE})
         add_dependencies(west_sign merge_zigbee)

@@ -74,6 +74,18 @@ config SIGNED_OTA_IMAGE_FILE_NAME
 	help
 	  Provides the file name of the generated Zephyr signed image.
 
+config CHIP_OTA_SLOT1_OFFSET
+	hex "Offset into the secondary slot for OTA image writes"
+	default 0x0
+	depends on BOOTLOADER_MCUBOOT
+	help
+	  Offset added to the secondary slot base when the OTA requestor writes
+	  an image, and subtracted from the secondary slot size when the OTA
+	  image is signed. MCUboot's BOOT_SWAP_USING_OFFSET requires the update
+	  image to start at the second sector of the secondary slot, so set this
+	  to the flash sector size (0x1000) for such builds. Leave at 0 for
+	  swap-using-scratch/move and overwrite-only builds.
+
 config TELINK_OTA_BUTTON_TEST
 	bool "Enable image update initiation via button press"
 	default n

@@ -37,6 +37,15 @@ using namespace ::chip::DeviceLayer::PersistedStorage;
 namespace chip {
 namespace {
 
+// MCUboot's BOOT_SWAP_USING_OFFSET expects the update image to start at the
+// second sector of the secondary slot, so the OTA requestor must leave the
+// first CONFIG_CHIP_OTA_SLOT1_OFFSET bytes of the slot untouched.
+#ifdef CONFIG_CHIP_OTA_SLOT1_OFFSET
+static constexpr size_t kSlot1Offset = CONFIG_CHIP_OTA_SLOT1_OFFSET;
+#else
+static constexpr size_t kSlot1Offset = 0;
+#endif
+
 void PostOTAStateChangeEvent(DeviceLayer::OtaState newState)
 {
     DeviceLayer::ChipDeviceEvent otaChange;
@@ -76,8 +85,9 @@ CHIP_ERROR OTAImageProcessorImpl::InitFlashStream(size_t offset)
         return System::MapErrorZephyr(-EFAULT);
     }
 
-    int err = stream_flash_init(&stream, flash_dev, mBuffer, sizeof(mBuffer), FIXED_PARTITION_OFFSET(slot1_partition) + offset,
-                                FIXED_PARTITION_SIZE(slot1_partition) - offset, NULL);
+    int err = stream_flash_init(&stream, flash_dev, mBuffer, sizeof(mBuffer),
+                                FIXED_PARTITION_OFFSET(slot1_partition) + kSlot1Offset + offset,
+                                FIXED_PARTITION_SIZE(slot1_partition) - kSlot1Offset - offset, NULL);
 
     if (err)
     {
